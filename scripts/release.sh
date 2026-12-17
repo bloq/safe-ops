@@ -1,6 +1,6 @@
 #!/bin/sh
 # Tags a release whose commit carries the built dist, so consumers install from git without building it:
-#   "@bloq/safe-ops": "github:bloq/safe-ops#v0.2.0"
+#   "@bloq/safe-ops": "github:bloq/safe-ops#v0.3.0"
 # The release commit sits on top of HEAD on no branch, so main keeps source only. Pushing the tag is left to you.
 set -eu
 

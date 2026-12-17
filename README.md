@@ -7,7 +7,7 @@ Stage owner transactions for Safe multisigs as Safe Transaction Builder files, r
 Not on npm: install a release tag from git. Each tag carries the built `dist`, so nothing is built on install.
 
 ```json
-"@bloq/safe-ops": "github:bloq/safe-ops#v0.2.0"
+"@bloq/safe-ops": "github:bloq/safe-ops#v0.3.0"
 ```
 
 Needs Node 22 or later, `viem` 2.42 or later as a peer, and TypeScript 5 for the typings.
