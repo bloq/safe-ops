@@ -50,19 +50,15 @@ export interface HardhatDeployRuntime {
 // chain it only warns), so the marker is what tells signers not to sign it.
 const FORK_MARKER = "FORK REHEARSAL, DO NOT SIGN: ";
 
-/** Which Safe Transaction Service to use, for staging, proposing and the tasks. */
+/** Access to Safe's services, for staging, proposing and the tasks. */
 export interface SafeServiceOptions {
-  /** Defaults to the `SAFE_API_KEY` environment variable; api.safe.global requires one. */
+  /** Defaults to the `SAFE_API_KEY` environment variable; Safe requires one. */
   apiKey?: string;
-  /** A service instead of Safe's own for the chain: one URL, or URLs by chain id (e.g. for chains Safe doesn't serve). */
-  txServiceUrl?: string | Record<number, string>;
 }
 
 function serviceFor(chainId: number, options: SafeServiceOptions): Promise<TxService> {
   const apiKey = options.apiKey ?? process.env.SAFE_API_KEY;
-  const { txServiceUrl } = options;
-  const url = typeof txServiceUrl === "string" ? txServiceUrl : txServiceUrl?.[chainId];
-  return resolveTxService(chainId, { ...(apiKey ? { apiKey } : {}), ...(url ? { txServiceUrl: url } : {}) });
+  return resolveTxService(chainId, apiKey ? { apiKey } : {});
 }
 
 export interface StageOptions extends AddOptions, SafeServiceOptions {}
@@ -530,10 +526,7 @@ export function registerSafeTasks(
   task: (name: string, description?: string) => TaskDefinition,
   options: SafeTasksOptions = {},
 ): void {
-  const serviceOptions: SafeServiceOptions = {
-    ...(options.apiKey ? { apiKey: options.apiKey } : {}),
-    ...(options.txServiceUrl ? { txServiceUrl: options.txServiceUrl } : {}),
-  };
+  const serviceOptions: SafeServiceOptions = options.apiKey ? { apiKey: options.apiKey } : {};
 
   task("safe:list", "List staged Safe batches and, on a live network, what safe:propose would do with each")
     .addOptionalParam("from", "Network whose staged files to list (default: --network)")

@@ -74,7 +74,7 @@ export type OwnerRoute =
   | { kind: "skip"; owner: Address; reason: string };
 
 export interface RouteOptions {
-  /** The Safe's transaction service, to also route a caller that is a proposer (delegate) of the Safe. */
+  /** Safe's services, from `resolveTxService`, to also route a caller that is a proposer (delegate) of the Safe. */
   service?: TxService;
 }
 

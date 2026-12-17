@@ -79,7 +79,7 @@ describe("resolveOwnerRoute", () => {
 
 describe("resolveOwnerRoute with the Safe service", () => {
   const STRANGER: Address = "0x3aEd4dd0b5ba616156Fa352274670c18D2Ec2A81";
-  const service = { url: "https://tx.example/api", chainId: 1 };
+  const service = { url: "https://tx.example/api", chainId: 1, apiKey: "key" };
 
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -94,7 +94,7 @@ describe("resolveOwnerRoute with the Safe service", () => {
           text: () => Promise.resolve(JSON.stringify({ next: null, results })),
         }),
       );
-    delegations([{ safe: SAFE, delegator: OWNER, expiryDate: null }]);
+    delegations([{ safe: SAFE, delegator: OWNER, chainId: null }]);
     expect((await resolveOwnerRoute(safeProvider(), SAFE, STRANGER, { service })).kind).toBe("safe");
     expect(await resolveOwnerRoute(safeProvider(), SAFE, STRANGER)).toMatchObject({
       kind: "skip",

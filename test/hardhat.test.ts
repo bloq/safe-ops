@@ -54,6 +54,7 @@ const realFetch = globalThis.fetch;
 
 // Live staging asks the Safe service for pending calls: never let a test reach the real one.
 beforeEach(() => {
+  vi.stubEnv("SAFE_API_KEY", "key");
   liveService();
 });
 
@@ -81,9 +82,7 @@ function liveService(pending: unknown[] = [], executed: unknown[] = []) {
       ? {}
       : url.includes("safe-config")
         ? { transactionService: "https://tx.example" }
-        : url.includes("/about/")
-          ? { chain_id: 1 }
-          : { next: null, results };
+        : { next: null, results };
     return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(JSON.stringify(answer)) });
   });
   vi.stubGlobal("fetch", fetch);
@@ -299,7 +298,7 @@ describe("stageSafeTx", () => {
 describe("proposeStagedSafeBatches", () => {
   // Hardhat's well-known account 1; the key is public.
   const signer = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
-  const options = { signer, txServiceUrl: "https://tx.example/api" };
+  const options = { signer, apiKey: "key" };
 
   const quiet = () => {
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
@@ -313,7 +312,7 @@ describe("proposeStagedSafeBatches", () => {
     await stageSafeTx(hre, unsignedCall("0x01"));
     const { posted } = liveService([serviceTx(39, [call("0x99")])]);
     const [result] = await proposeStagedSafeBatches(hre, options);
-    expect(posted).toMatchObject([{ to: TARGET, data: "0x01", nonce: "40", sender: signer.address }]);
+    expect(posted).toMatchObject([{ to: TARGET, data: "0x01", nonce: "40" }]);
     expect(result).toMatchObject({ safe: SAFE, removed: true, status: { status: "fresh", proposal: { nonce: 40n } } });
     expect(await readdir(liveDir(root))).toEqual([]);
     expect(await stagedFilesThisRun(hre)).toEqual([]);
@@ -330,16 +329,16 @@ describe("proposeStagedSafeBatches", () => {
     );
   });
 
-  it("reads the API key from SAFE_API_KEY and takes a service URL per chain", async () => {
+  it("reads the API key from SAFE_API_KEY", async () => {
     quiet();
     vi.stubEnv("SAFE_API_KEY", "env-key");
     const { fetch } = liveService();
     const hre = runtime(await tempRoot());
-    const txServiceUrl = { 1: "https://one.example/api", 10: "https://ten.example/api" };
-    await stageSafeTx(hre, unsignedCall("0x01"), { txServiceUrl });
-    await proposeStagedSafeBatches(hre, { signer, txServiceUrl });
-    expect(fetch.mock.calls.map(c => c[0]).every(url => url.startsWith("https://one.example/api/"))).toBe(true);
-    const keys = fetch.mock.calls.map(c => (c[1] as { headers: Record<string, string> }).headers.Authorization);
+    await stageSafeTx(hre, unsignedCall("0x01"));
+    await proposeStagedSafeBatches(hre, { signer });
+    const keys = fetch.mock.calls
+      .filter(c => !c[0].includes("safe-config"))
+      .map(c => (c[1] as { headers: Record<string, string> }).headers.Authorization);
     expect(new Set(keys)).toEqual(new Set(["Bearer env-key"]));
   });
 
@@ -423,15 +422,12 @@ describe("proposeStagedSafeBatches", () => {
       getNamedAccounts: () => Promise.resolve({ deployer: signer.address }),
     };
     await stageSafeTx(hre, unsignedCall("0x01"));
-    const { posted } = liveService();
-    await proposeStagedSafeBatches(hre, { txServiceUrl: options.txServiceUrl });
-    expect(posted).toMatchObject([{ sender: signer.address }]);
+    const [result] = await proposeStagedSafeBatches(hre, { apiKey: "key" });
+    expect(result).toMatchObject({ status: { proposal: { proposer: signer.address } } });
 
     const withoutDeployer = runtime(root);
     await stageSafeTx(withoutDeployer, unsignedCall("0x02"));
-    await expect(proposeStagedSafeBatches(withoutDeployer, { txServiceUrl: options.txServiceUrl })).rejects.toThrow(
-      /No proposer/,
-    );
+    await expect(proposeStagedSafeBatches(withoutDeployer, { apiKey: "key" })).rejects.toThrow(/No proposer/);
   });
 
   it("shows a plan and proposes files this run didn't stage only after a yes", async () => {
@@ -591,7 +587,7 @@ function registeredTasks(): Map<string, TaskAction> {
     };
     return definition;
   };
-  registerSafeTasks(task, { apiKey: "key", txServiceUrl: "https://tx.example/api" });
+  registerSafeTasks(task, { apiKey: "key" });
   return actions;
 }
 
