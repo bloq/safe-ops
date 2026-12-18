@@ -1,13 +1,13 @@
 # @bloq/safe-ops
 
-Stage owner transactions for Safe multisigs as Safe Transaction Builder files, rehearse those files on a fork exactly as the Safe will execute them, and propose them to the Safe Transaction Service.
+Stage owner transactions for Safe multisigs as Safe Transaction Builder files, rehearse those files on a fork exactly as the Safe will execute them, and propose them to the Safe's queue.
 
 ## Install
 
 Not on npm: install a release tag from git. Each tag carries the built `dist`, so nothing is built on install.
 
 ```json
-"@bloq/safe-ops": "github:bloq/safe-ops#v0.2.0"
+"@bloq/safe-ops": "github:bloq/safe-ops#v0.3.0"
 ```
 
 Needs Node 22 or later, `viem` 2.42 or later as a peer, and TypeScript 5 for the typings.
@@ -50,8 +50,8 @@ It also warns when something executed since staging changed the file's contracts
 **On a local node** (Hardhat or Anvil by `web3_clientVersion`), or a network named `hardhat` or `localhost`, nothing is ever proposed: the files are rehearsed through the real Safe instead, and kept. Local files are named `<safe>.json`, replaced by each run, and marked `FORK REHEARSAL, DO NOT SIGN`; a fork run rehearses only what it staged itself.
 
 - **Proposer:** defaults to Hardhat's `deployer` account, signing through Hardhat's provider. Pass `signer` for another one, e.g. when Hardhat has no key for `deployer`: any object with `address` and `signMessage({ message: { raw } })`, such as a viem account of any version (`privateKeyToAccount(key)`, `mnemonicToAccount(mnemonic)` from `viem/accounts`), or an ethers wallet wrapped as `{ address: w.address, signMessage: ({ message }) => w.signMessage(getBytes(message.raw)) }` (ethers v6; v5 uses `utils.arrayify`). It must be an owner or a proposer of the Safe (owners add proposers in the Safe UI settings). The signature is checked against that address before anything is posted.
-- **Service:** looked up per chain from Safe's config service; pass `txServiceUrl` for another one, or URLs by chain id (`{ 743111: "https://…/api" }`) for chains Safe doesn't serve. Either way it must report the node's chain. api.safe.global needs an API key (developer.safe.global): `apiKey` defaults to `SAFE_API_KEY` for staging, proposing and the tasks. Pass the same service options to `stageSafeTx` and `proposeStagedSafeBatches`. A redirect is refused rather than followed, since it would drop the key: old `safe-transaction-<chain>.safe.global` URLs name the one to use. Requests time out after 30 seconds; a proposal that timed out may still have landed, and the next run finds it pending.
-- **Service lag:** right after an execution, the service may not have indexed it yet, so its proposal would look neither pending nor executed. While the service still lists the proposal at the Safe's latest used nonce as not executed, checking a file fails with "try again in a minute".
+- **Service:** Safe's own, for the chains Safe serves. Proposals are posted to, and pending ones and proposers read from, its [Queue Service](https://docs.safe.global/core-api/safe-queue-service-overview); executions are read from the chain's Transaction Service, looked up in Safe's config service. Both need an API key (developer.safe.global): `apiKey` defaults to `SAFE_API_KEY` for staging, proposing and the tasks; pass it to both `stageSafeTx` and `proposeStagedSafeBatches`. On a chain Safe doesn't serve, files can be staged and rehearsed, but not proposed. A redirect is refused rather than followed, since it would drop the key. Requests time out after 30 seconds; a proposal that timed out may still have landed, and the next run finds it pending.
+- **Service lag:** right after an execution, the service may not have indexed it yet, so its proposal would look neither pending nor executed. While the proposal at the Safe's latest used nonce is not listed as executed, checking a file fails with "try again in a minute".
 - **What signers see:** each proposal names `safe-ops` as its origin (`origin` to change it) and notes the file's name, e.g. `Deploy 2026-10-01 15:30 UTC`, in the Safe UI.
 - **Nonce gaps:** a proposal goes after every pending one, so a nonce nobody proposed yet holds it back; the verdict warns.
 - **Safe versions:** proposing needs a Safe of 1.3.0 or later; before that, a call that fails still uses up the nonce.
@@ -75,7 +75,7 @@ npx hardhat safe:propose --network mainnet [--file …] [--yes]   # shows the pl
 npx hardhat safe:discard --network mainnet --file …
 ```
 
-`safe:list` on a live network runs the same status check as `safe:propose` and says what would happen to each file (proposed at which nonce, deleted as pending or executed, or kept as partial), without doing it. `registerSafeTasks(task, { apiKey, txServiceUrl, signer })` sets the service and proposer for the tasks. `safe:rehearse` resets the in-process Hardhat network (it refuses any other) to a fork of `--from`'s URL, and checks each file is for that chain. On a chain Hardhat doesn't know (Hemi, Plasma), calls at the fork block fail with "No known hardfork" unless the `hardhat` network sets `chains: { 43111: { hardforkHistory: { cancun: 1 } } }`. The rehearsal runs at the Safe's current nonce without the proposals already pending, so execute or reject those first if the batch depends on them.
+`safe:list` on a live network runs the same status check as `safe:propose` and says what would happen to each file (proposed at which nonce, deleted as pending or executed, or kept as partial), without doing it. `registerSafeTasks(task, { apiKey, signer })` sets the key and proposer for the tasks. `safe:rehearse` resets the in-process Hardhat network (it refuses any other) to a fork of `--from`'s URL, and checks each file is for that chain. On a chain Hardhat doesn't know (Hemi, Plasma), calls at the fork block fail with "No known hardfork" unless the `hardhat` network sets `chains: { 43111: { hardforkHistory: { cancun: 1 } } }`. The rehearsal runs at the Safe's current nonce without the proposals already pending, so execute or reject those first if the batch depends on them.
 
 `nodeProvider(hre)` is the node itself for an HTTP network: on a network with `accounts` (keys from `.env`), Hardhat's own provider signs locally and rejects impersonated owners (HH103). Rehearsals use it.
 
@@ -88,7 +88,7 @@ Everything takes an EIP-1193 provider and plain data; nothing reads files.
 - `resolveTxService`, `readSafeQueue`, `safeBatchStatus`, `proposeSafeBatch(provider, service, signer, batch, { origin, note })`: the checks and proposal described above.
 - `decodeMultiSendCall`: the calls inside a `multiSend(bytes)` payload, e.g. a batch's data copied from the Safe UI.
 - `classifyAccount`, `readSafe`, `resolveOwnerRoute(provider, owner, caller, { service })`: EOA, EIP-7702 account, Safe or other contract, and how a caller can act for an owner: directly, through the owner's Safe, or not at all. A Safe is a proxy whose slot 0 holds an official Safe singleton (from safe-deployments); other contracts are never called. A caller that is not an owner of the Safe goes through it only as a proposer, which needs `service`.
-- `isProposer(provider, service, safe, account)`: whether an account is a proposer (delegate) of a Safe, counted as the service does: its delegator must still be an owner, and it must not have expired.
+- `isProposer(provider, service, safe, account)`: whether an account is a proposer (delegate) of a Safe, counted as the service does: its delegator must still be an owner, and the delegation must be for this chain or for every chain. Proposers added with an expiry date before Safe's Queue Service were not carried over to it: add those again in the Safe UI.
 
 ## Development
 

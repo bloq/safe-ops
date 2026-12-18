@@ -1,4 +1,13 @@
-import { decodeFunctionData, encodeFunctionResult, keccak256, numberToHex, pad, type Abi, type Hex } from "viem";
+import {
+  decodeFunctionData,
+  encodeFunctionResult,
+  keccak256,
+  numberToHex,
+  pad,
+  zeroAddress,
+  type Abi,
+  type Hex,
+} from "viem";
 import { encodeMultiSendCall } from "../src/multisend.js";
 import { safeAbi } from "../src/abi.js";
 import type { Eip1193Provider, SafeCall } from "../src/index.js";
@@ -65,7 +74,10 @@ export function safeProvider(options: MockOptions = {}): Eip1193Provider {
 }
 
 let txCount = 0;
-/** A multisig transaction as the service lists it: one call as is, several through MultiSend. */
+/**
+ * A multisig transaction, one call as is, several through MultiSend: an executed one as the Transaction Service lists it,
+ * a pending one as the Queue Service does.
+ */
 export function serviceTx(
   nonce: number,
   calls: SafeCall[],
@@ -83,9 +95,8 @@ export function serviceTx(
     safeTxGas: "0",
     baseGas: "0",
     gasPrice: opts.gasPrice ?? "0",
-    gasToken: "0x0000000000000000000000000000000000000000",
-    refundReceiver: "0x0000000000000000000000000000000000000000",
-    isExecuted: opts.executed ?? false,
-    isSuccessful: opts.executed ? (opts.successful ?? true) : null,
+    ...(opts.executed
+      ? { gasToken: zeroAddress, refundReceiver: zeroAddress, isExecuted: true, isSuccessful: opts.successful ?? true }
+      : { gasToken: null, refundReceiver: null, txHash: null, failed: null }),
   };
 }

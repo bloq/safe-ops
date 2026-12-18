@@ -30,7 +30,10 @@ import { SAFE_NONCE, safeProvider, serviceTx } from "./safe-mock.js";
 const SAFE = "0x6649Ddb5c7e52348b73c8bBdD2A1cbA630b7AaEA";
 const X: Address = "0x3aEd4dd0b5ba616156Fa352274670c18D2Ec2A81";
 const Y: Address = "0x025a05f1967521806BB4c8a10Ba4b8c00A794F65";
-const SERVICE = { url: "https://tx.example/api", chainId: 1, apiKey: "key" };
+const SERVICE = { url: "https://api.safe.global/tx-service/eth/api", chainId: 1, apiKey: "key" };
+const HISTORY = `${SERVICE.url}/v2/safes/${SAFE}/multisig-transactions/`;
+const QUEUE = "https://api.safe.global/queue/api/v1";
+const QUEUED = `${QUEUE}/safes/${SAFE}/multisig-transactions?chainId=1&limit=100`;
 // Hardhat's well-known account 1; the key is public.
 const signer = privateKeyToAccount("0x59c6995e998f97a5a0044966f0945389dc9e86dae88c7a8412f4603b6b78690d");
 
@@ -74,34 +77,26 @@ afterEach(() => {
 });
 
 describe("resolveTxService", () => {
-  it("looks up the chain's service in Safe's config service and checks the chain it serves", async () => {
-    const sent = service(url =>
-      url.includes("safe-config")
-        ? { transactionService: "https://api.safe.global/tx-service/hemi" }
-        : { chain_id: 43111 },
-    );
+  it("looks up the chain's Transaction Service in Safe's config service", async () => {
+    const sent = service(() => ({ transactionService: "https://api.safe.global/tx-service/hemi" }));
     expect(await resolveTxService(43111, { apiKey: "k" })).toEqual({
       url: "https://api.safe.global/tx-service/hemi/api",
       chainId: 43111,
       apiKey: "k",
     });
     expect(sent[0]?.signal).toBeInstanceOf(AbortSignal);
-    expect(sent.map(r => r.url)).toEqual([
-      "https://safe-config.safe.global/api/v1/chains/43111/",
-      "https://api.safe.global/tx-service/hemi/api/v1/about/ethereum-rpc/",
-    ]);
+    expect(sent.map(r => r.url)).toEqual(["https://safe-config.safe.global/api/v1/chains/43111/"]);
   });
 
-  it("says when Safe has no service for the chain, and asks for a key for api.safe.global", async () => {
-    service(() => ({ detail: "Not found." }), 404);
-    await expect(resolveTxService(743111)).rejects.toThrow(
-      "Safe has no transaction service for chain 743111; pass txServiceUrl",
-    );
-    const sent = service(() => ({ transactionService: "https://api.safe.global/tx-service/eth" }));
+  it("says when Safe does not serve the chain, and asks for a key", async () => {
+    const sent = service(() => ({ detail: "Not found." }), 404);
+    await expect(resolveTxService(743111, { apiKey: "k" })).rejects.toThrow("Safe does not serve chain 743111");
     await expect(resolveTxService(1)).rejects.toThrow("api.safe.global needs an API key");
     expect(sent).toHaveLength(1);
   });
+});
 
+describe("readSafeQueue", () => {
   it("refuses to follow a redirect, which would drop the API key", async () => {
     const redirects: unknown[] = [];
     vi.stubGlobal("fetch", (_url: string, init: { redirect?: string }) => {
@@ -109,47 +104,43 @@ describe("resolveTxService", () => {
       return Promise.resolve({
         ok: false,
         status: 308,
-        headers: new Headers({ location: "https://api.safe.global/tx-service/hemi/api/v1/about/ethereum-rpc/" }),
+        headers: new Headers({ location: "https://elsewhere.example/" }),
         text: () => Promise.resolve(""),
       });
     });
-    await expect(
-      resolveTxService(43111, { txServiceUrl: "https://safe-transaction-hemi.safe.global/api" }),
-    ).rejects.toThrow(
-      "redirects to https://api.safe.global/tx-service/hemi/api/v1/about/ethereum-rpc/; use that URL instead",
+    await expect(readSafeQueue(safeProvider(), SERVICE, SAFE)).rejects.toThrow(
+      "redirects to https://elsewhere.example/, which would drop the API key",
     );
     // Without `manual`, fetch would follow it and send the request on without the key.
     expect(redirects).toEqual(["manual"]);
   });
 
-  it("uses an explicit URL without a lookup, but refuses one for another chain", async () => {
-    service(() => ({ chain_id: 1 }));
-    expect((await resolveTxService(1, { txServiceUrl: "https://tx.example/api/" })).url).toBe("https://tx.example/api");
-    await expect(resolveTxService(42161, { txServiceUrl: "https://tx.example/api" })).rejects.toThrow(
-      /serves chain 1, not 42161/,
-    );
-  });
-});
-
-describe("readSafeQueue", () => {
   it("pages through every executable proposal and flattens MultiSend batches", async () => {
+    // As the service links them, with the default port.
+    const page2 = "https://api.safe.global:443/queue/api/v1/page2";
+    // It also lists proposals below the Safe's nonce: replaced, or executed and not seen yet. One may not even decode.
+    const broken = { ...serviceTx(7, [update(1), update(2)]), data: "0x8d80ff0a00" };
     const pages: Record<string, unknown> = {
-      first: { next: "https://tx.example/api/page2", results: [serviceTx(39, [update(1), { to: Y, data: "0x01" }])] },
-      "https://tx.example/api/page2": {
-        next: null,
-        results: [serviceTx(41, [{ to: X, data: "0x", value: 5n }]), serviceTx(41, [update(2)])],
+      first: {
+        next: page2,
+        results: [serviceTx(41, [update(2)]), serviceTx(41, [{ to: X, data: "0x", value: 5n }])],
+      },
+      // The rest is below the Safe's nonce, so it stops here.
+      [page2]: {
+        next: "https://api.safe.global/queue/api/v1/page3",
+        results: [serviceTx(39, [update(1), { to: Y, data: "0x01" }]), serviceTx(38, [update(1)]), broken],
       },
     };
     const sent = service(url => pages[url] ?? pages.first);
     const queue = await readSafeQueue(safeProvider(), SERVICE, SAFE);
 
-    expect(sent.map(r => r.url).slice(0, 2)).toEqual([
-      `https://tx.example/api/v2/safes/${SAFE}/multisig-transactions/` +
-        `?nonce=${SAFE_NONCE - 1n}&ordering=nonce&limit=100`,
-      `https://tx.example/api/v2/safes/${SAFE}/multisig-transactions/` +
-        `?executed=false&nonce__gte=${SAFE_NONCE}&ordering=nonce&limit=100`,
+    expect(sent.map(r => r.url)).toEqual([
+      `${HISTORY}?nonce=${SAFE_NONCE - 1n}&ordering=nonce&limit=100`,
+      // Not `/multisig-transactions/queue`, which drops an execution before the Transaction Service lists it.
+      `${QUEUED}&executed=false&nonceOrder=desc`,
+      page2,
     ]);
-    expect(sent[0]?.headers.Authorization).toBe("Bearer key");
+    expect(new Set(sent.map(r => r.headers.Authorization))).toEqual(new Set(["Bearer key"]));
     expect(queue).toMatchObject({
       onchainNonce: SAFE_NONCE,
       nextNonce: 42n,
@@ -166,11 +157,11 @@ describe("readSafeQueue", () => {
   it("refuses a next page on another origin, which would carry the API key off the service", async () => {
     service(url =>
       url.includes("executed=false")
-        ? { next: "http://tx.example/api/page2", results: [] }
+        ? { next: "http://api.safe.global/queue/page2", results: [] }
         : { next: null, results: [] },
     );
     await expect(readSafeQueue(safeProvider(), SERVICE, SAFE)).rejects.toThrow(
-      "links its next page to another origin: http://tx.example/api/page2",
+      "links its next page to another origin: http://api.safe.global/queue/page2",
     );
   });
 
@@ -191,11 +182,34 @@ describe("readSafeQueue", () => {
     const queue = await readSafeQueue(safeProvider({ nonce: 0n }), SERVICE, SAFE);
     expect(queue.nextNonce).toBe(0n);
     expect(fresh.map(r => r.url).join()).not.toContain("?nonce=");
-    // Nor does a service that never recorded that nonce (e.g. indexing started later): it would wait forever.
-    vi.stubGlobal("fetch", () =>
-      Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve('{"next":null,"results":[]}') }),
-    );
+  });
+
+  it("waits for the Transaction Service to index an execution of a proposal only the Queue Service has", async () => {
+    const answer = (results: unknown[]) => {
+      const sent: string[] = [];
+      vi.stubGlobal("fetch", (url: string) => {
+        sent.push(url);
+        const body = { next: null, results: url.endsWith(`&nonce=${SAFE_NONCE - 1n}`) ? results : [] };
+        return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(JSON.stringify(body)) });
+      });
+      return sent;
+    };
+    // Even if the Queue Service already has it as executed: executions are read from the other one.
+    for (const txHash of [null, `0x${"1".repeat(64)}`]) {
+      const sent = answer([{ ...serviceTx(38, [update(1)]), txHash }]);
+      await expect(readSafeQueue(safeProvider(), SERVICE, SAFE)).rejects.toThrow(`has not indexed nonce 38`);
+      expect(sent[1]).toBe(`${QUEUED}&nonce=38`);
+    }
+    // Neither service recorded that nonce, so waiting would never end.
+    answer([]);
     expect((await readSafeQueue(safeProvider(), SERVICE, SAFE)).nextNonce).toBe(SAFE_NONCE);
+  });
+
+  it("reads a null recipient as the zero address", async () => {
+    const tx = { ...serviceTx(39, [{ to: X, data: "0x", value: 1n }]), to: null };
+    service(() => ({ next: null, results: [tx] }));
+    const { proposals } = await readSafeQueue(safeProvider(), SERVICE, SAFE);
+    expect(proposals[0]?.calls).toEqual([{ to: zeroAddress, data: "0x", value: 1n }]);
   });
 });
 
@@ -219,7 +233,9 @@ describe("safeBatchStatus", () => {
       missingNonces: [],
     });
     // Ten minutes before staging, in case the staging machine's clock runs ahead.
-    expect(sent.map(r => r.url).join()).toContain("executed=true&execution_date__gte=2026-10-01T15:20:00.000Z");
+    expect(sent.map(r => r.url).join()).toContain(
+      `${HISTORY}?executed=true&execution_date__gte=2026-10-01T15:20:00.000Z`,
+    );
   });
 
   it("is pending when one proposal makes exactly its calls, and flags a contested nonce", async () => {
@@ -280,10 +296,10 @@ describe("proposeSafeBatch", () => {
     await proposeSafeBatch(safeProvider(), SERVICE, signer, batch);
     const described = createSafeBatch({ chainId: 1, safe: SAFE, calls: [update(2)], name: "N", description: "D" });
     await proposeSafeBatch(safeProvider(), SERVICE, signer, described, { origin: "app" });
-    const origins = sent.filter(r => r.method === "POST").map(r => JSON.parse(r.body?.origin as string) as unknown);
-    expect(origins).toEqual([
-      { name: "safe-ops", note: "Deploy" },
-      { name: "app", note: "D" },
+    const posted = sent.filter(r => r.method === "POST").map(r => [r.body?.originName, r.body?.notes]);
+    expect(posted).toEqual([
+      ["safe-ops", "Deploy"],
+      ["app", "D"],
     ]);
   });
 
@@ -327,10 +343,10 @@ describe("isProposer", () => {
   const safe = { address: SAFE, owners: [OWNER] } as const;
   // Given what readSafe returned, it never reads the chain again.
   const noNode: Eip1193Provider = { request: () => Promise.reject(new Error("unexpected node request")) };
-  const delegate = (d: { safe?: string | null; delegator?: string; expiryDate?: string | null }) => ({
+  const delegate = (d: { safe?: string | null; delegator?: string; chainId?: string | null }) => ({
     safe: SAFE,
     delegator: OWNER,
-    expiryDate: null,
+    chainId: "1",
     ...d,
   });
 
@@ -341,15 +357,16 @@ describe("isProposer", () => {
     expect(await isProposer(noNode, SERVICE, safe, X)).toBe(true);
     const sent = service(() => ({ next: null, results: [delegate({ safe: null })] }));
     expect(await isProposer(noNode, SERVICE, safe, X)).toBe(true);
-    expect(sent[0]?.url).toBe(`https://tx.example/api/v2/delegates/?delegate=${X}&limit=100`);
+    expect(sent[0]?.url).toBe(`${QUEUE}/delegates?delegate=${X}&limit=100`);
   });
 
-  it("ignores delegations the service would refuse: by a former owner, or expired", async () => {
+  it("ignores delegations the service would refuse: by a former owner, or for another chain", async () => {
     service(() => ({ next: null, results: [delegate({ delegator: Y })] }));
     expect(await isProposer(noNode, SERVICE, safe, X)).toBe(false);
-    service(() => ({ next: null, results: [delegate({ expiryDate: "2020-01-01T00:00:00Z" })] }));
+    service(() => ({ next: null, results: [delegate({ chainId: "43111" })] }));
     expect(await isProposer(noNode, SERVICE, safe, X)).toBe(false);
-    service(() => ({ next: null, results: [delegate({ expiryDate: "2999-01-01T00:00:00Z" })] }));
+    // Null is every chain.
+    service(() => ({ next: null, results: [delegate({ chainId: null })] }));
     expect(await isProposer(noNode, SERVICE, safe, X)).toBe(true);
   });
 
@@ -357,7 +374,7 @@ describe("isProposer", () => {
     const sent = service(url =>
       url.includes("page2")
         ? { next: null, results: [delegate({})] }
-        : { next: "https://tx.example/api/page2", results: [delegate({ safe: Y })] },
+        : { next: `${QUEUE}/page2`, results: [delegate({ safe: Y })] },
     );
     expect(await isProposer(noNode, SERVICE, safe, X)).toBe(true);
     expect(sent).toHaveLength(2);
@@ -368,7 +385,7 @@ describe("isProposer by address", () => {
   it("reads the Safe's owners from the chain, and refuses an address that is not a Safe", async () => {
     // The mock Safe is owned by OWNER, who delegated to X.
     const OWNER = "0x9520b477Aa81180E6DdC006Fc09Fb6d3eb4e807A";
-    service(() => ({ next: null, results: [{ safe: SAFE, delegator: OWNER, expiryDate: null }] }));
+    service(() => ({ next: null, results: [{ safe: SAFE, delegator: OWNER, chainId: null }] }));
     expect(await isProposer(safeProvider(), SERVICE, SAFE, X)).toBe(true);
     await expect(isProposer(safeProvider({ slot0: X }), SERVICE, SAFE, X)).rejects.toThrow(`${SAFE} is not a Safe`);
   });
@@ -396,19 +413,27 @@ describe("proposeCalls", () => {
     expect(proposal).toEqual({ safe: SAFE, safeTxHash, nonce: 42n, proposer: signer.address });
     const [post] = sent;
     expect(post?.method).toBe("POST");
-    expect(post?.url).toBe(`https://tx.example/api/v2/safes/${SAFE}/multisig-transactions/`);
-    expect(post?.body).toMatchObject({
+    expect(post?.url).toBe(`${QUEUE}/multisig-transactions`);
+    const { signatures, ...body } = post?.body ?? {};
+    // The service drops fields it doesn't know without an error, so the body must have exactly these.
+    expect(body).toEqual({
+      chainId: 1,
+      safe: SAFE,
       to: X,
       value: "0",
       data: update(1).data,
       operation: 0,
+      safeTxGas: "0",
+      baseGas: "0",
+      gasPrice: "0",
+      gasToken: zeroAddress,
+      refundReceiver: zeroAddress,
       nonce: "42",
-      contractTransactionHash: safeTxHash,
-      sender: signer.address,
-      origin: JSON.stringify({ name: "deploy" }),
+      originName: "deploy",
     });
 
-    const signature = post?.body?.signature as Hex;
+    expect(signatures).toHaveLength(1);
+    const [signature] = signatures as [Hex];
     const v = hexToNumber(sliceHex(signature, 64));
     expect([31, 32]).toContain(v);
     const plain = concatHex([sliceHex(signature, 0, 64), numberToHex(v - 4)]);
@@ -421,7 +446,6 @@ describe("proposeCalls", () => {
     const plain = { address: signer.address.toLowerCase(), signMessage: signer.signMessage.bind(signer) };
     const proposal = await proposeCalls(safeProvider(), SERVICE, plain, SAFE, [update(1)], { nonce: 1n });
     expect(proposal.proposer).toBe(signer.address);
-    expect(sent[0]?.body?.sender).toBe(signer.address);
 
     // A signer returning v as 0/1 (e.g. a KMS) still yields a Safe eth_sign signature, v 31/32.
     const yParity = {
@@ -432,7 +456,7 @@ describe("proposeCalls", () => {
       },
     };
     await proposeCalls(safeProvider(), SERVICE, yParity, SAFE, [update(1)], { nonce: 1n });
-    expect([31, 32]).toContain(hexToNumber(sliceHex(sent[1]?.body?.signature as Hex, 64)));
+    expect([31, 32]).toContain(hexToNumber(sliceHex((sent[1]?.body?.signatures as [Hex])[0], 64)));
 
     const other = privateKeyToAccount("0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a");
     const impostor = { address: signer.address, signMessage: other.signMessage.bind(other) };
@@ -442,28 +466,20 @@ describe("proposeCalls", () => {
     expect(sent).toHaveLength(2);
   });
 
-  it("posts origin as the JSON the Safe UI reads, with a note cut to the service's 200 characters", async () => {
+  it("cuts the origin and note to the service's limits, between characters", async () => {
     const sent = service(() => ({}));
-    await proposeCalls(safeProvider(), SERVICE, signer, SAFE, [update(1)], { nonce: 1n });
-    expect(sent[0]?.body?.origin).toBe(JSON.stringify({ name: "safe-ops" }));
-    await proposeCalls(safeProvider(), SERVICE, signer, SAFE, [update(1)], { nonce: 1n, note: 'Deploy "x"' });
-    expect(JSON.parse(sent[1]?.body?.origin as string)).toEqual({ name: "safe-ops", note: 'Deploy "x"' });
-    await proposeCalls(safeProvider(), SERVICE, signer, SAFE, [update(1)], { nonce: 1n, note: '"'.repeat(300) });
-    const origin = sent[2]?.body?.origin as string;
-    expect(origin.length).toBeLessThanOrEqual(200);
-    expect(origin.length).toBeGreaterThan(190);
-    expect((JSON.parse(origin) as { note: string }).note).toMatch(/^"+…$/);
-    // Cut between characters, never inside one: half an emoji is not valid text.
-    await proposeCalls(safeProvider(), SERVICE, signer, SAFE, [update(1)], { nonce: 1n, note: "😀".repeat(200) });
-    const emoji = sent[3]?.body?.origin as string;
-    expect(emoji.length).toBeLessThanOrEqual(200);
-    expect((JSON.parse(emoji) as { note: string }).note).toMatch(/^(😀)+…$/u);
-    // The app name is cut to 50 characters, also between characters, so it always leaves room within 200.
-    await proposeCalls(safeProvider(), SERVICE, signer, SAFE, [update(1)], {
-      nonce: 1n,
-      origin: `a${"😀".repeat(60)}`,
-    });
-    expect((JSON.parse(sent[4]?.body?.origin as string) as { name: string }).name).toBe(`a${"😀".repeat(49)}`);
+    // Half an emoji is not valid text.
+    for (const n of [0, 1]) {
+      await proposeCalls(safeProvider(), SERVICE, signer, SAFE, [update(1)], {
+        nonce: 1n,
+        origin: "😀".repeat(100 + n),
+        note: "😀".repeat(200 + n),
+      });
+    }
+    expect(sent.map(r => [r.body?.originName, r.body?.notes])).toEqual([
+      ["😀".repeat(100), "😀".repeat(200)],
+      [`${"😀".repeat(99)}…`, `${"😀".repeat(199)}…`],
+    ]);
   });
 
   it("refuses Safes before 1.3.0, where a failing call still uses up the nonce", async () => {
@@ -498,7 +514,7 @@ describe("proposeCalls", () => {
       Promise.reject(new DOMException("The operation was aborted due to timeout", "TimeoutError")),
     );
     await expect(proposeCalls(safeProvider(), SERVICE, signer, SAFE, [update(1)], { nonce: 1n })).rejects.toThrow(
-      /POST https:\/\/tx\.example\/api\/v2\/safes\/.* failed: .*timeout; it may still have landed/,
+      /POST https:\/\/api\.safe\.global\/queue\/.* failed: .*timeout; it may still have landed/,
     );
     // The timeout can also fire after the headers, while the body is read.
     const timeout = new DOMException("The operation was aborted due to timeout", "TimeoutError");
